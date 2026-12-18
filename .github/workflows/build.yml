@@ -1,0 +1,72 @@
+name: Build Clone BD
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Unzip source into src
+        run: |
+          mkdir -p src
+          unzip -q -o clone_bd_source.zip -d src
+          echo "=== src structure (maxdepth 3) ==="
+          find src -maxdepth 3 | sort | head -n 200
+          echo "=== Gradle files ==="
+          find src -maxdepth 5 \( -name gradlew -o -name settings.gradle -o -name settings.gradle.kts -o -name build.gradle -o -name build.gradle.kts \) | sort
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install NDK 29
+        run: |
+          export PATH="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          yes | sdkmanager --licenses > /dev/null || true
+          NDK_PKG="$(sdkmanager --list 2>/dev/null | grep -oE 'ndk;29\.[0-9]+\.[0-9]+' | sort -V | tail -n 1)"
+          echo "NDK package: $NDK_PKG"
+          if [ -z "$NDK_PKG" ]; then echo "No NDK 29 package found"; sdkmanager --list | grep -i "ndk;" | tail -n 20; exit 1; fi
+          sdkmanager "$NDK_PKG"
+          NDK_VER="${NDK_PKG#ndk;}"
+          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/$NDK_VER" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_SDK_ROOT/ndk/$NDK_VER" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$ANDROID_SDK_ROOT/ndk/$NDK_VER" >> "$GITHUB_ENV"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build debug APK (gradle assembleDebug)
+        run: |
+          export ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          PROJECT_DIR=""
+          GRADLEW_PATH="$(find src -name gradlew -type f | sort | head -n 1)"
+          if [ -n "$GRADLEW_PATH" ]; then PROJECT_DIR="$(dirname "$GRADLEW_PATH")"; fi
+          if [ -z "$PROJECT_DIR" ]; then SETTINGS_PATH="$(find src \( -name settings.gradle -o -name settings.gradle.kts \) -type f | sort | head -n 1)"; if [ -n "$SETTINGS_PATH" ]; then PROJECT_DIR="$(dirname "$SETTINGS_PATH")"; fi; fi
+          if [ -z "$PROJECT_DIR" ] && [ -d src/clone_bd ]; then PROJECT_DIR="src/clone_bd"; fi
+          if [ -z "$PROJECT_DIR" ]; then PROJECT_DIR="src"; fi
+          echo "Building in: $PROJECT_DIR"
+          ls -la "$PROJECT_DIR"
+          cd "$PROJECT_DIR"
+          printf 'sdk.dir=%s\nndk.dir=%s\n' "$ANDROID_SDK_ROOT" "$ANDROID_NDK_HOME" > local.properties
+          cat local.properties
+          if [ -f ./gradlew ]; then chmod +x ./gradlew; ./gradlew assembleDebug --stacktrace; else gradle assembleDebug --stacktrace; fi
+          echo "=== APKs ==="
+          find "$GITHUB_WORKSPACE/src" -name "*.apk" -type f | sort
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Clone-BD-v1.1
+          path: src/**/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
